@@ -1,0 +1,146 @@
+name: SkillSphere CI/CD
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+env:
+  NODE_VERSION: '20'
+
+jobs:
+  # ─── Backend Tests ───────────────────────────────────────────────
+  backend-test:
+    name: Backend Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Create test env
+        run: |
+          cat > .env << 'ENVEOF'
+          NODE_ENV=test
+          PORT=5001
+          MONGODB_URI=mongodb://localhost:27017/skillsphere_test
+          JWT_ACCESS_SECRET=test_access_secret_min_32_chars_long
+          JWT_REFRESH_SECRET=test_refresh_secret_min_32_chars_long
+          JWT_ACCESS_EXPIRES=15m
+          JWT_REFRESH_EXPIRES=7d
+          CLIENT_URL=http://localhost:5173
+          COOKIE_SECRET=test_cookie_secret
+          CLOUDINARY_CLOUD_NAME=test
+          CLOUDINARY_API_KEY=test
+          CLOUDINARY_API_SECRET=test
+          RAZORPAY_KEY_ID=test
+          RAZORPAY_KEY_SECRET=test
+          SMTP_HOST=localhost
+          SMTP_PORT=1025
+          SMTP_USER=test
+          SMTP_PASS=test
+          FROM_EMAIL=test@test.com
+          FROM_NAME=Test
+          ENVEOF
+
+      - name: Start MongoDB
+        uses: supercharge/mongodb-github-action@1.10.0
+        with:
+          mongodb-version: '7.0'
+
+      - name: Run tests
+        run: npm test -- --forceExit --detectOpenHandles
+
+  # ─── Frontend Build ───────────────────────────────────────────────
+  frontend-build:
+    name: Frontend Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Create env
+        run: echo "VITE_API_URL=/api" > .env && echo "VITE_SOCKET_URL=" >> .env
+
+      - name: Build
+        run: npm run build
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          retention-days: 7
+
+  # ─── Deploy Backend to Render ────────────────────────────────────
+  deploy-backend:
+    name: Deploy Backend to Render
+    needs: [backend-test, frontend-build]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+    steps:
+      - name: Trigger Render Deploy
+        run: |
+          curl -s -X POST "${{ secrets.RENDER_DEPLOY_HOOK_URL }}" \
+            -H "Content-Type: application/json" \
+            -d '{"clearCache": false}'
+
+      - name: Wait for deploy
+        run: sleep 30
+
+  # ─── Deploy Frontend to Vercel ───────────────────────────────────
+  deploy-frontend:
+    name: Deploy Frontend to Vercel
+    needs: [backend-test, frontend-build]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install Vercel CLI
+        run: npm install -g vercel@latest
+
+      - name: Deploy to Vercel
+        working-directory: frontend
+        run: |
+          vercel deploy --prod \
+            --token=${{ secrets.VERCEL_TOKEN }} \
+            --yes \
+            -e VITE_API_URL=${{ secrets.VITE_API_URL }} \
+            -e VITE_SOCKET_URL=${{ secrets.VITE_SOCKET_URL }}
+        env:
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}

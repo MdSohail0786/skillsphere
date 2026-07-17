@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: skillsphere-backend
+    runtime: node
+    plan: starter
+    buildCommand: npm install
+    startCommand: node src/server.js
+    healthCheckPath: /health
+    envVarGroups:
+      - skillsphere-env
+    autoDeploy: true
